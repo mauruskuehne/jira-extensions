@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        JIRA Extensions
-// @version     2.0.21
+// @version     2.1.0
 // @namespace   https://github.com/mauruskuehne/jira-extensions/
 // @updateURL   https://github.com/mauruskuehne/jira-extensions/raw/master/jira-innosolv-ch.user.js
 // @downloadURL https://github.com/mauruskuehne/jira-extensions/raw/master/jira-innosolv-ch.user.js
@@ -124,6 +124,17 @@ Ersetzungsvariablen Format:
     },
   ];
 
+  /** Built-in icons selectable in the button edit form (label => svg markup, empty = use text). */
+  const availableIcons = {
+    '(kein Icon – Text verwenden)': '',
+    Nachricht: svgMessageAltEdit,
+    Hash: svgHash,
+    Branch: svgGitBranch,
+    Datenbank: svgData,
+    Tempo: svgTempo,
+    Info: svgInfoCircle,
+  };
+
   /* style definitions */
   const copyButtonStyles =
     '.inno-btn{-webkit-box-align:baseline;align-items:baseline;border-width:0;' +
@@ -183,6 +194,8 @@ Ersetzungsvariablen Format:
     'input:not([type=checkbox]):not([type=radio]){background:var(--ds-background-input);color:var(--ds-text);' +
     'border:1px solid var(--ds-border-input);border-radius:4px;padding:10px;width:450px;}' +
     'input:[type=checkbox]{width:40px;}' +
+    'select{background:var(--ds-background-input);color:var(--ds-text);border:1px solid var(--ds-border-input);' +
+    'border-radius:4px;padding:10px;width:472px;margin-bottom:0.5em;}' +
     'label{display:inline-block;}' +
     '.help{margin:15px 0;}.buttonrow{margin:10px 0}' +
     '.inno-hidden{display:none;}' +
@@ -314,7 +327,7 @@ Ersetzungsvariablen Format:
       if (success) {
         this.setAttribute('style', 'background-color:lightgreen;');
       } else {
-        this.setAttribute('style', 'background-color:lightred;');
+        this.setAttribute('style', 'background-color:salmon;');
       }
       setTimeout(() => {
         if (prevVal !== null) {
@@ -458,6 +471,7 @@ Ersetzungsvariablen Format:
       const txt = getDataAndFormat(fmt);
       if (txt === false) {
         flashCopiedMessage.bind(targBtn)(e, false);
+        return;
       }
       // copy text to clipboard
       navigator.clipboard.writeText(txt).then(
@@ -502,12 +516,11 @@ Ersetzungsvariablen Format:
     const editDialog = document.getElementById(extConfigDialogEditButtonId);
     if (!editDialog) {
       GM_log('jira-innosolv-extensions: edit dialog is not open, ignoring PREVIEW click.');
+      return;
     }
-    // clear 'editing' class from all buttons, add class to currently clicked button
     if (targBtn.hasAttribute('data-buttondefid')) {
+      // clear 'editing' class from all buttons, add class to currently clicked button
       setClassAndRemoveFromSiblings(targBtn, 'editing');
-    }
-    if (targBtn.hasAttribute('data-buttondefid')) {
       const buttonDef = getButtonDefinitionById(targBtn.getAttribute('data-buttondefid'));
       makeButtonEditForm(editDialog, buttonDef);
     } else {
@@ -523,6 +536,107 @@ Ersetzungsvariablen Format:
   function deleteButtonDefinition(buttonId) {
     buttonDefinitionEdit = buttonDefinitionEdit.filter((b) => b.id !== buttonId);
     updatePreviewButtons();
+  }
+
+  /** Adds a new button definition to buttonDefinitionEdit and opens its edit form. */
+  function addNewButtonDefinition() {
+    const def = new ButtonDefinition('Neu', 'Neuer Button', '{0}', '');
+    buttonDefinitionEdit.push(def);
+    updatePreviewButtons();
+    const btn = document.querySelector(`#${innoButtonPreviewId} [data-buttondefid="${def.id}"]`);
+    if (btn) {
+      btn.click();
+    }
+  }
+
+  /** Replaces buttonDefinitionEdit with the default buttons (persisted only on "save and close"). */
+  function resetButtonDefinitionsToDefault() {
+    if (!window.confirm('Alle Buttons auf Standard zurücksetzen?')) {
+      return;
+    }
+    buttonDefinitionEdit = defaultButtons.map((b) => new ButtonDefinition(b.text, b.title, b.format, b.icon));
+    updatePreviewButtons();
+  }
+
+  /**
+   * Strips runtime-only fields (id) from button definitions before persisting.
+   *
+   * @param {ButtonDefinition[]} defs Button definitions.
+   * @returns {{ text: string; title: string; format: string; icon: string }[]} Serializable definitions.
+   */
+  function serializeButtonDefinitions(defs) {
+    return defs.map(({ text, title, format, icon }) => ({ text, title, format, icon }));
+  }
+
+  /**
+   * Persists buttonDefinitionEdit if it differs from the stored definitions, and updates the buttons on the page.
+   *
+   * @returns {boolean | null} True if saved, false if unchanged, null if invalid (nothing saved).
+   */
+  function saveButtonDefinitions() {
+    const invalid = buttonDefinitionEdit.filter((b) => !b.text && !b.icon);
+    if (invalid.length > 0) {
+      window.alert('Jeder Button braucht einen Text oder ein Icon.');
+      return null;
+    }
+    const next = serializeButtonDefinitions(buttonDefinitionEdit);
+    const prev = serializeButtonDefinitions(GM_getValue(persistKeyButtonDef, defaultButtons));
+    if (JSON.stringify(next) === JSON.stringify(prev)) {
+      return false;
+    }
+    GM_setValue(persistKeyButtonDef, next);
+    refreshLiveButtons();
+    return true;
+  }
+
+  /** Re-renders the copy buttons on the issue page according to buttonDefinitionEdit. */
+  function refreshLiveButtons() {
+    const live = document.getElementById(innoButtonId);
+    if (live) {
+      live.replaceChildren(...buttonDefinitionEdit.map((b) => createButton(b, false)));
+    }
+  }
+
+  /**
+   * Re-renders a single preview button after its definition changed, keeping the 'editing' marker.
+   *
+   * @param {string} buttonDefId Button definition id.
+   */
+  function refreshPreviewButton(buttonDefId) {
+    const old = document.querySelector(`#${innoButtonPreviewId} [data-buttondefid="${buttonDefId}"]`);
+    const def = getButtonDefinitionById(buttonDefId);
+    if (!old || !def) {
+      return;
+    }
+    const btn = createButton(def, true);
+    btn.classList.add('editing');
+    old.replaceWith(btn);
+  }
+
+  /**
+   * Sanitizes custom SVG markup: removes scripts, foreignObject, event handlers and javascript: urls.
+   *
+   * @param {string} markup SVG markup.
+   * @returns {string} Sanitized SVG markup, or empty string if markup is not a valid SVG.
+   */
+  function sanitizeSvg(markup) {
+    if (!markup) {
+      return '';
+    }
+    const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+    const svg = doc.documentElement;
+    if (svg.nodeName !== 'svg' || doc.querySelector('parsererror')) {
+      return '';
+    }
+    svg.querySelectorAll('script, foreignObject').forEach((n) => n.remove());
+    [svg, ...svg.querySelectorAll('*')].forEach((el) => {
+      [...el.attributes].forEach((a) => {
+        if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) {
+          el.removeAttribute(a.name);
+        }
+      });
+    });
+    return svg.outerHTML;
   }
 
   /**
@@ -619,28 +733,66 @@ Ersetzungsvariablen Format:
           btnDef.format = newVal;
         },
       );
-      addLabelAndInput(
-        editDiv,
-        'buttonIcon',
-        'Icon',
-        undefined,
-        buttonDefinition.icon,
-        false,
-        buttonDefinition.id,
-        (btnDef, newVal) => {
-          btnDef.icon = newVal;
-        },
-      );
+      addIconPicker(editDiv, buttonDefinition);
       const actions = createNode('div', 'buttonrow');
-      const save = createNode('button', 'inno-savebtn', 'save changes');
-      save.onclick = () => window.alert('not implemented.');
-      actions.appendChild(save);
       const del = createNode('button', 'inno-delbtn', 'delete');
       del.onclick = () => deleteButtonDefinition(buttonDefinition.id);
       actions.appendChild(del);
       editDiv.appendChild(actions);
       node.appendChild(editDiv);
     }
+  }
+
+  /**
+   * Adds an icon select (built-in icons, no icon, custom SVG) to the (button-) edit dialog.
+   *
+   * @param {Element} node Container to add the icon picker to.
+   * @param {ButtonDefinition} buttonDefinition Definition of the edited button.
+   */
+  function addIconPicker(node, buttonDefinition) {
+    const customKey = '__custom__';
+    const label = createNode('label', undefined, 'Icon: ');
+    label.setAttribute('for', 'buttonIconSelect');
+    node.appendChild(label);
+    /** @type {HTMLSelectElement} */
+    const select = createNode('select', undefined, undefined, 'buttonIconSelect');
+    Object.keys(availableIcons).forEach((key) => {
+      const opt = createNode('option', undefined, key);
+      opt.value = key;
+      select.appendChild(opt);
+    });
+    const customOpt = createNode('option', undefined, 'Custom SVG…');
+    customOpt.value = customKey;
+    select.appendChild(customOpt);
+    const currentKey = Object.keys(availableIcons).find((k) => availableIcons[k] === (buttonDefinition.icon || ''));
+    select.value = currentKey === undefined ? customKey : currentKey;
+    node.appendChild(select);
+
+    const customDiv = createNode('div', currentKey === undefined ? undefined : 'inno-hidden');
+    const customInput = addLabelAndInput(
+      customDiv,
+      'buttonIcon',
+      'Custom SVG',
+      undefined,
+      buttonDefinition.icon,
+      false,
+      buttonDefinition.id,
+      (btnDef, newVal) => {
+        btnDef.icon = newVal;
+      },
+    );
+    node.appendChild(customDiv);
+
+    select.onchange = () => {
+      const isCustom = select.value === customKey;
+      toggleClass(customDiv, 'inno-hidden', !isCustom);
+      if (!isCustom) {
+        const btnDef = getButtonDefinitionById(buttonDefinition.id);
+        btnDef.icon = availableIcons[select.value];
+        customInput.value = btnDef.icon;
+        refreshPreviewButton(btnDef.id);
+      }
+    };
   }
 
   /**
@@ -654,6 +806,7 @@ Ersetzungsvariablen Format:
    * @param {boolean} specialChars Handle special chars like \t \r \n
    * @param {string} buttonDefId Button definition id
    * @param {(btnDef: ButtonDefinition, newValue: string) => void} onChangeFn OnChange function
+   * @returns {HTMLInputElement} The created input element.
    */
   function addLabelAndInput(node, id, title, subtitle, value, specialChars, buttonDefId, onChangeFn) {
     if (subtitle === undefined) {
@@ -673,12 +826,17 @@ Ersetzungsvariablen Format:
     const input = createNode('input', undefined, undefined, id);
     input.type = 'text';
     input.value = specialChars ? transformSpecialChars(value) : value;
-    input.onchange = (e) => {
+    input.oninput = (e) => {
       const buttonDef = getButtonDefinitionById(buttonDefId);
+      if (!buttonDef) {
+        return;
+      }
       const newValue = specialChars ? revTransformSpecialChars(e.target.value) : e.target.value;
       onChangeFn(buttonDef, newValue);
+      refreshPreviewButton(buttonDefId);
     };
     node.appendChild(input);
+    return input;
   }
 
   /**
@@ -755,8 +913,9 @@ Ersetzungsvariablen Format:
     const btn = createNode('button', 'inno-btn', undefined, undefined, buttondef.title);
     btn.setAttribute('data-format', buttondef.format);
     const lbl = createNode('span');
-    if (buttondef.icon) {
-      lbl.innerHTML = buttondef.icon;
+    const icon = sanitizeSvg(buttondef.icon);
+    if (icon) {
+      lbl.innerHTML = icon;
     } else {
       lbl.innerText = buttondef.text;
     }
@@ -791,7 +950,10 @@ Ersetzungsvariablen Format:
       node.appendChild(createNode('style', undefined, copyButtonStyles));
       const container = createNode('div', 'inno-btn-container', undefined, buttonsId);
       const buttons = await getButtonDefinitions();
-      buttonDefinitionEdit = preview ? buttons : [];
+      if (preview) {
+        // only the config dialog owns the edit state; page re-renders must not reset it.
+        buttonDefinitionEdit = buttons;
+      }
       buttons.forEach((btn) => {
         container.appendChild(createButton(btn, preview));
       });
@@ -1422,6 +1584,14 @@ Ersetzungsvariablen Format:
 
   /** Checks configuration values for changes, saves configuration and closes the dialog. */
   function saveAndCloseInnoExtensionConfigDialog() {
+    if (!document.getElementById(extConfigDialogId)) {
+      // dialog no longer exists, bail out.
+      return;
+    }
+    if (saveButtonDefinitions() === null) {
+      // invalid button definitions, keep dialog open.
+      return;
+    }
     let changed = false;
     const integrationEnabledElement = document.getElementById('tempoIntegrationEnabled');
     if (integrationEnabledElement) {
@@ -1579,6 +1749,14 @@ Ersetzungsvariablen Format:
       const previewDiv = createNode('div', 'bigger');
       dlg.appendChild(previewDiv);
       addCopyButtons(previewDiv, true);
+      const editRow = createNode('div', 'buttonrow');
+      const addBtn = createNode('button', undefined, '+ neuer Button');
+      addBtn.onclick = addNewButtonDefinition;
+      editRow.appendChild(addBtn);
+      const resetBtn = createNode('button', 'inno-delbtn', 'Standard wiederherstellen');
+      resetBtn.onclick = resetButtonDefinitionsToDefault;
+      editRow.appendChild(resetBtn);
+      dlg.appendChild(editRow);
       dlg.appendChild(createNode('div', undefined, undefined, extConfigDialogEditButtonId));
       dlg.appendChild(createNode('hr'));
       const closeRow = createNode('div', 'buttonrow');
